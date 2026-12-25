@@ -1,0 +1,11 @@
+*.exe
+*.zip
+*.ini
+*.old
+*.new
+subs.txt
+history.txt
+fav.txt
+home.txt
+dur.txt
+tmp/
