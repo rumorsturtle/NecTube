@@ -59,13 +59,16 @@ static int playJob(void){
   if(q==4) wcscpy(fmt,L"-f ba[ext=m4a] -o " DA);
   else if(grow) wcscpy(fmt,L"-f b[ext=mp4]/b -S res:360 -o " VID);
   else _snwprintf(fmt,200,L"-f \"bv[height<=%d][vcodec^=avc1],ba[ext=m4a]\" -o tmp\\dash.%%(ext)s",q==0?144:q==1?240:480);
+  int fast0=fastOk, fell=0;
+ again:
   for(int t=fastOk?0:1;t<2;t++){
+    clean();
     SECURITY_ATTRIBUTES sa={sizeof sa,0,TRUE};
     HANDLE f=CreateFileW(L"tmp\\log.txt",GENERIC_WRITE,7,&sa,CREATE_ALWAYS,0,0);
     jobObj=CreateJobObjectW(0,0);
-    _snwprintf(c,2048,L"yt-dlp_x86.exe --encoding utf-8 --no-playlist --no-part --no-mtime --max-filesize %uM --match-filter !is_live %ls %ls \"%ls\"",
+    _snwprintf(c,2048,L"yt-dlp_x86.exe --encoding utf-8 --no-playlist --no-part --no-continue --no-mtime --max-filesize %uM --match-filter !is_live %ls %ls \"%ls\"",
       (unsigned)(lim>>20), t?L"--js-runtimes quickjs:qjs_x86.exe":L"--extractor-args youtube:player_client=android_vr", fmt, vurl);
-    phase=grow?L"Загрузка начала ролика...":L"Загрузка целиком, потом откроется плеер...";
+    phase=fell?L"Готовый 360p не скачался, загружаю отдельными дорожками...":grow?L"Загрузка начала ролика...":L"Загрузка целиком, потом откроется плеер...";
     dl=spawn(c,f,CREATE_NO_WINDOW|CREATE_BREAKAWAY_FROM_JOB); if(!dl) dl=spawn(c,f,CREATE_NO_WINDOW);
     CloseHandle(f);
     if(!dl){ wcscpy(res,L"Не найден yt-dlp_x86.exe рядом с программой"); return 0; }
@@ -80,6 +83,7 @@ static int playJob(void){
     if(strstr(log,"does not pass filter")){ wcscpy(res,L"Прямые эфиры не поддерживаются"); return 0; }
     if(t==0) fastOk=0;
   }
+  if(!dl && grow){ grow=0; fell=1; fastOk=fast0; wcscpy(fmt,L"-f \"bv[height<=360][vcodec^=avc1],ba[ext=m4a]\" -o tmp\\dash.%(ext)s"); goto again; }
   if(!dl){ char *e=strstr(log,"ERROR"); if(!MultiByteToWideChar(CP_UTF8,0,e?e:"Не удалось скачать видео",-1,res,400)) wcscpy(res,L"Не удалось скачать видео"); return 0; }
   wchar_t m1[MAX_PATH], m2[MAX_PATH], pc[4*MAX_PATH];
   GetFullPathNameW(q==4?DA:grow?VID:DV,MAX_PATH,m1,0); GetFullPathNameW(DA,MAX_PATH,m2,0);
@@ -123,6 +127,12 @@ static void load(const char *f,int subs){
   status(n?(subs?L"Подписки: двойной щелчок по каналу":L"История просмотра"):L"Пока пусто");
 }
 static int wantAudio;
+static void plsUrl(const wchar_t *f,wchar_t *u){
+  char b[4096]; DWORD g=0; u[0]=0; HANDLE h=CreateFileW(f,GENERIC_READ,7,0,OPEN_EXISTING,0,0); if(h==INVALID_HANDLE_VALUE) return;
+  ReadFile(h,b,sizeof b-1,&g,0); CloseHandle(h); b[g]=0;
+  char *p=strstr(b,"File1="); if(!p) return; p+=6; p[strcspn(p,"\r\n")]=0;
+  if(!MultiByteToWideChar(CP_UTF8,0,p,-1,u,512)) u[0]=0;
+}
 static int player(wchar_t *p){
   GetPrivateProfileStringW(L"p",L"player",L"",p,MAX_PATH,L".\\nectube.ini");
   if(*p && GetFileAttributesW(p)!=INVALID_FILE_ATTRIBUTES) return 1;
@@ -168,7 +178,7 @@ static HWND mk(const wchar_t *cls,const wchar_t *t,DWORD s,int id){
   SendMessageW(h,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),0); return h;
 }
 static void openPls(const wchar_t *f){
-  wchar_t u[512]; GetPrivateProfileStringW(L"playlist",L"File1",L"",u,512,f);
+  wchar_t u[512]; plsUrl(f,u);
   if(!wcsstr(u,L"youtu")){ status(L"В плейлисте нет ссылки YouTube"); return; }
   SetWindowTextW(ed,u); wantAudio=1; play(0,u);
 }
@@ -201,14 +211,14 @@ static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM a,LPARAM b){
 int WINAPI wWinMain(HINSTANCE hi,HINSTANCE p,PWSTR c,int show){
   wchar_t d[MAX_PATH]; GetModuleFileNameW(0,d,MAX_PATH); *wcsrchr(d,L'\\')=0; SetCurrentDirectoryW(d);
   int argc; wchar_t **argv=CommandLineToArgvW(GetCommandLineW(),&argc); const wchar_t *pls=argc>1?argv[1]:0;
-  if(pls){ wchar_t u[512]; GetPrivateProfileStringW(L"playlist",L"File1",L"",u,512,pls);
+  if(pls){ wchar_t u[512]; plsUrl(pls,u);
     if(!wcsstr(u,L"youtu")){ wchar_t pp[MAX_PATH], line[2*MAX_PATH+10]; if(player(pp)){ _snwprintf(line,2*MAX_PATH+10,L"\"%ls\" \"%ls\"",pp,pls); STARTUPINFOW si={sizeof si}; PROCESS_INFORMATION pi; CreateProcessW(0,line,0,0,FALSE,0,0,0,&si,&pi); } return 0; } }
   CreateMutexW(0,FALSE,L"NecTubeOne");
   if(GetLastError()==ERROR_ALREADY_EXISTS){ HWND o=FindWindowW(L"nectube",0);
     if(o){ if(pls){ COPYDATASTRUCT cd={0,(DWORD)(wcslen(pls)+1)*2,(void*)pls}; SendMessageW(o,WM_COPYDATA,0,(LPARAM)&cd); } ShowWindow(o,SW_RESTORE); SetForegroundWindow(o); } return 0; }
   clean();
   WNDCLASSW k={0}; k.lpfnWndProc=proc; k.hInstance=hi; k.lpszClassName=L"nectube"; k.hCursor=LoadCursor(0,IDC_ARROW); k.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1); RegisterClassW(&k);
-  CreateWindowExW(0,L"nectube",L"NecTube 0.4",WS_OVERLAPPEDWINDOW|WS_VISIBLE,20,10,760,540,0,0,hi,0);
+  CreateWindowExW(0,L"nectube",L"NecTube 0.5",WS_OVERLAPPEDWINDOW|WS_VISIBLE,20,10,760,540,0,0,hi,0);
   if(pls) openPls(pls);
   MSG m; while(GetMessageW(&m,0,0,0)>0) if(!IsDialogMessageW(w,&m)){TranslateMessage(&m);DispatchMessageW(&m);}
   return 0;
