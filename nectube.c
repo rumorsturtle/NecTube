@@ -77,7 +77,7 @@ static DWORD WINAPI worker(void *x){
 static void status(const wchar_t *s){ SetWindowTextW(st,s); }
 static void start(int j){ busy=1; job=j; phase=L"Работаю, подождите..."; t0=GetTickCount(); status(L"Работаю, подождите..."); SetTimer(w,1,1000,0); CloseHandle(CreateThread(0,0,worker,0,0,0)); }
 static void listCmd(const wchar_t *target){
-  _snwprintf(cmd,4096,L"yt-dlp_x86.exe --encoding utf-8 --no-warnings --flat-playlist -I 1:20 --print \"%%(id)s|%%(channel_id,playlist_channel_id)s|%%(channel,playlist_channel)s|%%(title)s\" \"%ls\"",target);
+  _snwprintf(cmd,4096,L"yt-dlp_x86.exe --encoding utf-8 --no-warnings --flat-playlist -I 1:40 --extractor-args youtube:lang=ru --print \"%%(id)s|%%(channel_id,playlist_channel_id)s|%%(channel,playlist_channel)s|%%(title)s\" \"%ls\"",target);
   start(1);
 }
 static void field(wchar_t *d,int max,const wchar_t *s){ wcsncpy(d,s,max-1); d[max-1]=0; }
@@ -122,7 +122,7 @@ static void go(void){
   wchar_t q[400],t[500]; GetWindowTextW(ed,q,400); if(busy||!*q) return;
   for(wchar_t *p=q;*p;p++) if(*p==L'"') *p=L' ';
   if(!wcsncmp(q,L"http",4)){ if(wcsstr(q,L"/@")||wcsstr(q,L"/channel/")) listCmd(q); else play(0,q); }
-  else { _snwprintf(t,500,L"ytsearch20:%ls",q); listCmd(t); }
+  else { _snwprintf(t,500,L"ytsearch40:%ls",q); listCmd(t); }
 }
 static void subscribe(void){
   int i=SendMessageW(lb,LB_GETCURSEL,0,0); if(i<0||i>=n||wcsncmp(it[i].cid,L"UC",2)){status(L"Выберите в списке ролик");return;}
@@ -168,7 +168,7 @@ static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM a,LPARAM b){
 int WINAPI wWinMain(HINSTANCE hi,HINSTANCE p,PWSTR c,int show){
   wchar_t d[MAX_PATH]; GetModuleFileNameW(0,d,MAX_PATH); *wcsrchr(d,L'\\')=0; SetCurrentDirectoryW(d); clean();
   WNDCLASSW k={0}; k.lpfnWndProc=proc; k.hInstance=hi; k.lpszClassName=L"nectube"; k.hCursor=LoadCursor(0,IDC_ARROW); k.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1); RegisterClassW(&k);
-  CreateWindowExW(0,L"nectube",L"NecTube 0.2",WS_OVERLAPPEDWINDOW|WS_VISIBLE,20,10,760,540,0,0,hi,0);
+  CreateWindowExW(0,L"nectube",L"NecTube 0.3",WS_OVERLAPPEDWINDOW|WS_VISIBLE,20,10,760,540,0,0,hi,0);
   MSG m; while(GetMessageW(&m,0,0,0)>0) if(!IsDialogMessageW(w,&m)){TranslateMessage(&m);DispatchMessageW(&m);}
   return 0;
 }
