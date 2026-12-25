@@ -5,11 +5,11 @@
 #include <stdlib.h>
 #include <wchar.h>
 #define WM_DONE (WM_APP+1)
-#define MAXI 100
-typedef struct { wchar_t id[64], cid[64], chan[128], title[300]; } Item;
+#define MAXI 400
+typedef struct { wchar_t id[64], cid[64], chan[128], title[300], dur[16], date[16]; } Item;
 static Item it[MAXI]; static int n, mode /*0 video,1 subs*/, busy, job, fastOk=1;
 static HWND w, ed, lb, st, btn[5];
-static wchar_t cmd[4096], vurl[512], curCid[64];
+static wchar_t cmd[4096], cmd2[4096], vurl[512], curCid[64], base[500], lastQ[500]; static int tab, from=1; static HWND bMore, bTab;
 static Item cur; static DWORD t0;
 
 static wchar_t *run(const wchar_t *c){
@@ -58,7 +58,7 @@ static int playJob(void){
   int q=forceAudio?4:quality, grow=q==2; HANDLE dl=0; wchar_t c[2048], fmt[200];
   if(q==4) wcscpy(fmt,L"-f ba[ext=m4a] -o " DA);
   else if(grow) wcscpy(fmt,L"-f b[ext=mp4]/b -S res:360 -o " VID);
-  else _snwprintf(fmt,200,L"-f \"bv[height<=%d][vcodec^=avc1],ba[ext=m4a]\" -o tmp\\dash.%%(ext)s",q==0?144:q==1?240:480);
+  else _snwprintf(fmt,200,L"-f \"bv[height<=%d][vcodec^=avc1],ba[ext=m4a]\" -o tmp\\dash.%%(ext)s",q==0?144:q==1?240:q==5?360:480);
   int fast0=fastOk, fell=0;
  again:
   for(int t=fastOk?0:1;t<2;t++){
@@ -87,7 +87,7 @@ static int playJob(void){
   if(!dl){ char *e=strstr(log,"ERROR"); if(!MultiByteToWideChar(CP_UTF8,0,e?e:"Не удалось скачать видео",-1,res,400)) wcscpy(res,L"Не удалось скачать видео"); return 0; }
   wchar_t m1[MAX_PATH], m2[MAX_PATH], pc[4*MAX_PATH];
   GetFullPathNameW(q==4?DA:grow?VID:DV,MAX_PATH,m1,0); GetFullPathNameW(DA,MAX_PATH,m2,0);
-  if(q<4&&!grow) _snwprintf(pc,4*MAX_PATH,L"\"%ls\" \"%ls\" /dub \"%ls\" /new /play",ppath,m1,m2);
+  if(q!=4&&!grow) _snwprintf(pc,4*MAX_PATH,L"\"%ls\" \"%ls\" /dub \"%ls\" /new /play",ppath,m1,m2);
   else _snwprintf(pc,4*MAX_PATH,L"\"%ls\" \"%ls\" /new /play",ppath,m1);
   HANDLE pl=spawn(pc,0,0); int ok=pl!=0;
   if(ok){ phase=L"Плеер открыт. Чтобы выбрать другое, закройте его."; WaitForSingleObject(pl,INFINITE); CloseHandle(pl); }
@@ -96,34 +96,42 @@ static int playJob(void){
   wcscpy(res,ok?L"Плеер закрыт, временные файлы удалены":L"Плеер не запустился"); return ok;
 }
 static DWORD WINAPI worker(void *x){
-  if(job==1) PostMessageW(w,WM_DONE,0,(LPARAM)run(cmd));
+  if(job==1){ wchar_t *a=run(cmd), *d=run(cmd2); PostMessageW(w,WM_DONE,(WPARAM)d,(LPARAM)a); }
   else { int ok=playJob(); PostMessageW(w,WM_DONE,ok,0); }
   return 0;
 }
 static void status(const wchar_t *s){ SetWindowTextW(st,s); }
 static void start(int j){ busy=1; job=j; phase=L"Работаю, подождите..."; t0=GetTickCount(); status(L"Работаю, подождите..."); SetTimer(w,1,1000,0); CloseHandle(CreateThread(0,0,worker,0,0,0)); }
-static void listCmd(const wchar_t *target){
-  _snwprintf(cmd,4096,L"yt-dlp_x86.exe --encoding utf-8 --no-warnings --flat-playlist -I 1:40 --extractor-args youtube:lang=ru --print \"%%(id)s|%%(channel_id,playlist_channel_id)s|%%(channel,playlist_channel)s|%%(title)s\" \"%ls\"",target);
+static void start(int j);
+static void listCmd(const wchar_t *target,int first){
+  from=first; wcsncpy(lastQ,target,499);
+  _snwprintf(cmd,4096,L"yt-dlp_x86.exe --encoding utf-8 --no-warnings --flat-playlist -I %d:%d --extractor-args youtube:lang=ru --print \"%%(id)s|%%(channel_id,playlist_channel_id)s|%%(channel,playlist_channel)s|%%(duration_string)s|%%(title)s\" \"%ls\"",first,first+39,target);
+  _snwprintf(cmd2,4096,L"yt-dlp_x86.exe --encoding utf-8 --no-warnings --flat-playlist -I %d:%d --extractor-args youtubetab:approximate_date --print \"%%(id)s|%%(timestamp>%%d.%%m.%%Y)s\" \"%ls\"",first,first+39,target);
   start(1);
 }
+static void listChan(int first){ wchar_t u[560]; _snwprintf(u,560,L"%ls/%ls",base,tab?L"streams":L"videos"); SetWindowTextW(bTab,tab?L"Показать ролики":L"Показать стримы"); listCmd(u,first); }
+static void setBase(const wchar_t *u){ wcsncpy(base,u,499); wchar_t *q=wcschr(base,L'?'); if(q)*q=0;
+  const wchar_t *t[4]={L"/videos",L"/streams",L"/featured",L"/"}; for(int i=0;i<4;i++){ size_t n_=wcslen(base),k=wcslen(t[i]); if(n_>k&&!wcscmp(base+n_-k,t[i])) base[n_-k]=0; } }
 static void field(wchar_t *d,int max,const wchar_t *s){ wcsncpy(d,s,max-1); d[max-1]=0; }
-static int parse(wchar_t *line,Item *x){
-  wchar_t *p[4]={line}; for(int i=1;i<4;i++){ p[i]=wcschr(p[i-1],L'|'); if(!p[i])return 0; *p[i]++=0; }
-  field(x->id,64,p[0]); field(x->cid,64,p[1]); field(x->chan,128,p[2]); field(x->title,300,p[3]); return 1;
+static int parse(wchar_t *line,Item *x,int withDur){
+  wchar_t *p[5]={line}; int k=withDur?5:4; for(int i=1;i<k;i++){ p[i]=wcschr(p[i-1],L'|'); if(!p[i])return 0; *p[i]++=0; }
+  field(x->id,64,p[0]); field(x->cid,64,p[1]); field(x->chan,128,p[2]); field(x->title,300,p[k-1]);
+  field(x->dur,16,withDur&&wcscmp(p[3],L"NA")?p[3]:L""); x->date[0]=0; return 1;
 }
 static void add(const wchar_t *s){ SendMessageW(lb,LB_ADDSTRING,0,(LPARAM)s); }
 static void clear(void){ n=0; SendMessageW(lb,LB_RESETCONTENT,0,0); }
-static void showItem(void){ wchar_t s[460]; _snwprintf(s,460,L"%ls  —  %ls",it[n].title,it[n].chan); add(s); n++; }
+static void showItem(void){ wchar_t s[520]; Item *x=&it[n];
+  _snwprintf(s,520,L"%ls%ls%ls%ls%ls%ls  —  %ls",x->date,*x->date?L"  ":L"",x->title,*x->dur?L"  [":L"",x->dur,*x->dur?L"]":L"",x->chan); s[519]=0; add(s); n++; }
 static void save(const char *f,const Item *x){
   wchar_t s[640]; char u[2000]; _snwprintf(s,640,L"%ls|%ls|%ls|%ls\n",x->id,x->cid,x->chan,x->title);
   WideCharToMultiByte(CP_UTF8,0,s,-1,u,2000,0,0); FILE *h=fopen(f,"ab"); if(h){fputs(u,h);fclose(h);}
 }
-static void load(const char *f,int subs){
+static void load(const char *f,int subs){ base[0]=0;
   static char l[MAXI][2000]; int c=0; FILE *h=fopen(f,"rb"); clear(); mode=subs;
   if(h){ while(fgets(l[c%MAXI],2000,h)) c++; fclose(h); }
   for(int k=0;k<c&&k<MAXI;k++){ wchar_t s[700]; int i=subs?(c>MAXI?c-MAXI:0)+k:c-1-k;
     if(!MultiByteToWideChar(CP_UTF8,0,l[i%MAXI],-1,s,700)) continue; s[wcscspn(s,L"\r\n")]=0;
-    if(!parse(s,&it[n])) continue; if(subs){add(it[n].chan);n++;} else showItem(); }
+    if(!parse(s,&it[n],0)) continue; if(subs){add(it[n].chan);n++;} else showItem(); }
   status(n?(subs?L"Подписки: двойной щелчок по каналу":L"История просмотра"):L"Пока пусто");
 }
 static int wantAudio;
@@ -148,14 +156,14 @@ static void play(const Item *x,const wchar_t *link){ int au=wantAudio; wantAudio
 }
 static void open_(void){
   int i=SendMessageW(lb,LB_GETCURSEL,0,0); if(busy||i<0||i>=n) return;
-  if(mode){ wchar_t u[200]; _snwprintf(u,200,L"https://www.youtube.com/channel/%ls/videos",it[i].cid); field(curCid,64,it[i].cid); listCmd(u); }
+  if(mode){ wchar_t u[200]; _snwprintf(u,200,L"https://www.youtube.com/channel/%ls/videos",it[i].cid); field(curCid,64,it[i].cid); setBase(u); tab=0; listChan(1); }
   else play(&it[i],0);
 }
 static void go(void){
   wchar_t q[400],t[500]; GetWindowTextW(ed,q,400); if(busy||!*q) return;
   for(wchar_t *p=q;*p;p++) if(*p==L'"') *p=L' ';
-  if(!wcsncmp(q,L"http",4)){ if(wcsstr(q,L"/@")||wcsstr(q,L"/channel/")) listCmd(q); else play(0,q); }
-  else { _snwprintf(t,500,L"ytsearch40:%ls",q); listCmd(t); }
+  if(!wcsncmp(q,L"http",4)){ if(wcsstr(q,L"/@")||wcsstr(q,L"/channel/")) { setBase(q); tab=wcsstr(q,L"/streams")!=0; listChan(1); } else play(0,q); }
+  else { _snwprintf(t,500,L"ytsearch40:%ls",q); base[0]=0; listCmd(t,1); }
 }
 static void subscribe(void){
   int i=SendMessageW(lb,LB_GETCURSEL,0,0); if(i<0||i>=n||wcsncmp(it[i].cid,L"UC",2)){status(L"Выберите в списке ролик");return;}
@@ -163,13 +171,19 @@ static void subscribe(void){
   if(h){ while(fgets(l,2000,h)) if(strstr(l,id)){fclose(h);status(L"Уже в подписках");return;} fclose(h); }
   save("subs.txt",&it[i]); status(L"Подписка добавлена");
 }
-static void done(wchar_t *o,int ok){
-  busy=0; KillTimer(w,1); wchar_t msg[300]; int sec=(GetTickCount()-t0)/1000;
-  if(job==1){ clear(); mode=0;
-    for(wchar_t *l=wcstok(o,L"\r\n");l&&n<MAXI;l=wcstok(0,L"\r\n")){
-      if(!wcsncmp(l,L"ERROR",5)){field(msg,300,l);status(msg);continue;}
-      if(parse(l,&it[n])) showItem(); }
-    if(n){_snwprintf(msg,300,L"Найдено: %d (%d с)",n,sec);status(msg);}
+static void done(wchar_t *o,WPARAM w1){
+  int ok=(int)w1; busy=0; KillTimer(w,1); wchar_t msg[300]; int sec=(GetTickCount()-t0)/1000;
+  if(job==1){ if(from==1) clear(); mode=0; int old=n, c=0; static Item tmp[40]; wchar_t *save_;
+    msg[0]=0;
+    for(wchar_t *l=o;l&&*l;){ wchar_t *e=wcschr(l,L'\n'); if(e)*e++=0; l[wcscspn(l,L"\r")]=0;
+      if(!wcsncmp(l,L"ERROR",5)) field(msg,300,l); else if(c<40&&parse(l,&tmp[c],1)) c++; l=e; }
+    wchar_t *d=(wchar_t*)w1;
+    for(wchar_t *l=d;l&&*l;){ wchar_t *e=wcschr(l,L'\n'); if(e)*e++=0; l[wcscspn(l,L"\r")]=0;
+      wchar_t *bar=wcschr(l,L'|'); if(bar){ *bar++=0; if(wcscmp(bar,L"NA")) for(int i=0;i<c;i++) if(!wcscmp(tmp[i].id,l)) _snwprintf(tmp[i].date,16,L"~%ls",bar); } l=e; }
+    free(d);
+    for(int i=0;i<c&&n<MAXI;i++){ it[n]=tmp[i]; showItem(); }
+    if(n>old){ _snwprintf(msg,300,L"Показано: %d (%d с)",n,sec); } else if(!*msg) wcscpy(msg,L"Больше ничего нет");
+    status(msg);
   } else { if(ok&&cur.id[0]) save("history.txt",&cur); status(res); }
   free(o);
 }
@@ -187,23 +201,26 @@ static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM a,LPARAM b){
     const wchar_t *t[5]={L"Найти / открыть",L"Смотреть",L"Подписаться",L"Подписки",L"История"};
     for(int i=0;i<5;i++) btn[i]=mk(L"BUTTON",t[i],WS_TABSTOP,i+1);
     lb=mk(L"LISTBOX",L"",WS_BORDER|WS_VSCROLL|WS_HSCROLL|LBS_NOTIFY|LBS_NOINTEGRALHEIGHT,10); SendMessageW(lb,LB_SETHORIZONTALEXTENT,1600,0);
+    bTab=mk(L"BUTTON",L"Показать стримы",WS_TABSTOP,13); bMore=mk(L"BUTTON",L"Ещё 40",WS_TABSTOP,14);
     st=mk(L"STATIC",L"Введите запрос или вставьте ссылку и нажмите Enter",SS_NOPREFIX,11);
-    combo=mk(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,12); const wchar_t *qn[5]={L"144p",L"240p",L"360p",L"480p",L"Только звук"};
-    for(int i=0;i<5;i++) SendMessageW(combo,CB_ADDSTRING,0,(LPARAM)qn[i]);
+    combo=mk(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,12); const wchar_t *qn[6]={L"144p",L"240p",L"360p",L"480p",L"Только звук",L"360p (разд.)"};
+    for(int i=0;i<6;i++) SendMessageW(combo,CB_ADDSTRING,0,(LPARAM)qn[i]);
     quality=GetPrivateProfileIntW(L"p",L"quality",2,L".\\nectube.ini"); SendMessageW(combo,CB_SETCURSEL,quality,0); }
   else if(m==WM_SIZE){ int x=LOWORD(b),y=HIWORD(b); MoveWindow(ed,8,9,x-146,22,1); MoveWindow(btn[0],x-130,8,122,24,1);
     for(int i=1;i<5;i++) MoveWindow(btn[i],8+(i-1)*108,38,102,24,1);
-    MoveWindow(combo,548,38,110,200,1); MoveWindow(lb,8,68,x-16,y-112,1); MoveWindow(st,8,y-38,x-16,32,1); }
+    MoveWindow(combo,548,38,110,200,1); MoveWindow(bTab,8,66,140,24,1); MoveWindow(bMore,154,66,102,24,1); MoveWindow(lb,8,96,x-16,y-140,1); MoveWindow(st,8,y-38,x-16,32,1); }
   else if(m==WM_COMMAND){ int id=LOWORD(a);
     if(id==12){ if(HIWORD(a)==CBN_SELCHANGE){ quality=SendMessageW(combo,CB_GETCURSEL,0,0); wchar_t v[4]; _snwprintf(v,4,L"%d",quality); WritePrivateProfileStringW(L"p",L"quality",v,L".\\nectube.ini"); } }
     else if(id==1||id==IDOK){ if(GetFocus()==lb) open_(); else go(); }
     else if(id==2||(id==10&&HIWORD(a)==LBN_DBLCLK)) open_();
     else if(id==3) subscribe();
+    else if((id==13||id==14)&&!busy){ if(!*base||mode) status(L"Сначала откройте канал");
+      else if(id==13){ tab=!tab; listChan(1); } else if(n<MAXI) listChan(from+40); else status(L"Список заполнен (400)"); }
     else if(id==4&&!busy) load("subs.txt",1);
     else if(id==5&&!busy) load("history.txt",0); }
   else if(m==WM_TIMER){ wchar_t s[160]; _snwprintf(s,160,L"%ls %d с, %u МБ",phase,(int)(GetTickCount()-t0)/1000,(unsigned)((sizeOf(VID)+sizeOf(DV)+sizeOf(DA))>>20)); status(s); }
   else if(m==WM_COPYDATA){ if(busy) status(L"Сначала закройте плеер, потом откройте плейлист"); else openPls((wchar_t*)((COPYDATASTRUCT*)b)->lpData); return 1; }
-  else if(m==WM_DONE) done((wchar_t*)b,(int)a);
+  else if(m==WM_DONE) done((wchar_t*)b,a);
   else if(m==WM_DESTROY){ if(busy&&job==2) TerminateJobObject(jobObj,0); PostQuitMessage(0); }
   else return DefWindowProcW(h,m,a,b);
   return 0;
@@ -218,7 +235,7 @@ int WINAPI wWinMain(HINSTANCE hi,HINSTANCE p,PWSTR c,int show){
     if(o){ if(pls){ COPYDATASTRUCT cd={0,(DWORD)(wcslen(pls)+1)*2,(void*)pls}; SendMessageW(o,WM_COPYDATA,0,(LPARAM)&cd); } ShowWindow(o,SW_RESTORE); SetForegroundWindow(o); } return 0; }
   clean();
   WNDCLASSW k={0}; k.lpfnWndProc=proc; k.hInstance=hi; k.lpszClassName=L"nectube"; k.hCursor=LoadCursor(0,IDC_ARROW); k.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1); RegisterClassW(&k);
-  CreateWindowExW(0,L"nectube",L"NecTube 0.5",WS_OVERLAPPEDWINDOW|WS_VISIBLE,20,10,760,540,0,0,hi,0);
+  CreateWindowExW(0,L"nectube",L"NecTube 0.6",WS_OVERLAPPEDWINDOW|WS_VISIBLE,20,10,760,540,0,0,hi,0);
   if(pls) openPls(pls);
   MSG m; while(GetMessageW(&m,0,0,0)>0) if(!IsDialogMessageW(w,&m)){TranslateMessage(&m);DispatchMessageW(&m);}
   return 0;
