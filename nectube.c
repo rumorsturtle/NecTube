@@ -1,5 +1,6 @@
 #include <windows.h>
 #include <commdlg.h>
+#include <shellapi.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <wchar.h>
@@ -26,8 +27,21 @@ static wchar_t *run(const wchar_t *c){
 }
 static wchar_t ppath[MAX_PATH], res[400]; static const wchar_t *phase=L"Работаю, подождите..."; static HANDLE jobObj;
 #define VID L"tmp\\video.mp4"
-static ULONGLONG fsize(void){ WIN32_FILE_ATTRIBUTE_DATA d; if(!GetFileAttributesExW(VID,GetFileExInfoStandard,&d))return 0; return ((ULONGLONG)d.nFileSizeHigh<<32)|d.nFileSizeLow; }
-static void clean(void){ DeleteFileW(VID); DeleteFileW(VID L".ytdl"); DeleteFileW(L"tmp\\log.txt"); }
+#define DV L"tmp\\dash.mp4"
+#define DA L"tmp\\dash.m4a"
+static int quality=2, forceAudio; static HWND combo; /* 144,240,360,480,audio */
+static ULONGLONG sizeOf(const wchar_t *n){ WIN32_FILE_ATTRIBUTE_DATA d; if(!GetFileAttributesExW(n,GetFileExInfoStandard,&d))return 0; return ((ULONGLONG)d.nFileSizeHigh<<32)|d.nFileSizeLow; }
+static void clean(void){ DeleteFileW(VID); DeleteFileW(VID L".ytdl"); DeleteFileW(DV); DeleteFileW(DA); DeleteFileW(L"tmp\\log.txt"); }
+/* можно открывать растущий MP4, когда заголовок moov скачан целиком */
+static int ready(void){
+  HANDLE f=CreateFileW(VID,GENERIC_READ,7,0,OPEN_EXISTING,0,0); if(f==INVALID_HANDLE_VALUE) return 0;
+  ULONGLONG off=0,have=sizeOf(VID); int r=0; LARGE_INTEGER li; DWORD g; unsigned char h[8];
+  while(off+8<=have){ li.QuadPart=off; SetFilePointerEx(f,li,0,FILE_BEGIN); if(!ReadFile(f,h,8,&g,0)||g<8) break;
+    ULONGLONG z=((ULONGLONG)h[0]<<24)|(h[1]<<16)|(h[2]<<8)|h[3];
+    if(!memcmp(h+4,"moov",4)){ r=have>=off+z+(4<<20); break; }
+    if(!memcmp(h+4,"mdat",4)||z<8) break; off+=z; }
+  CloseHandle(f); return r;
+}
 static HANDLE spawn(wchar_t *c,HANDLE out,DWORD flags){
   STARTUPINFOW si={sizeof si}; PROCESS_INFORMATION pi; if(out){si.dwFlags=STARTF_USESTDHANDLES; si.hStdOutput=out; si.hStdError=out;}
   if(!CreateProcessW(0,c,0,0,out!=0,flags|CREATE_SUSPENDED,0,0,&si,&pi)) return 0;
@@ -39,35 +53,43 @@ static void readLog(char *b,int max){ DWORD g=0; HANDLE f=CreateFileW(L"tmp\\log
 static int playJob(void){
   static char log[8000]; ULARGE_INTEGER fr; const ULONGLONG GB=1ULL<<30;
   CreateDirectoryW(L"tmp",0); clean();
-  if(!GetDiskFreeSpaceExW(L"tmp",&fr,0,0) || fr.QuadPart<GB+(50<<20)){ wcscpy(res,L"Мало места на диске: нужен запас больше 1 ГБ"); return 0; }
-  ULONGLONG lim=fr.QuadPart-GB; if(lim>GB) lim=GB;
-  HANDLE pl=0, dl=0; wchar_t c[2048];
+  if(!GetDiskFreeSpaceExW(L"tmp",&fr,0,0) || fr.QuadPart<GB+(50<<20)){ wcscpy(res,L"Не хватает места на диске (нужно оставить 1 ГБ свободным)"); return 0; }
+  ULONGLONG room=fr.QuadPart-GB, lim=room>4*GB?4*GB:room;
+  int q=forceAudio?4:quality, grow=q==2; HANDLE dl=0; wchar_t c[2048], fmt[200];
+  if(q==4) wcscpy(fmt,L"-f ba[ext=m4a] -o " DA);
+  else if(grow) wcscpy(fmt,L"-f b[ext=mp4]/b -S res:360 -o " VID);
+  else _snwprintf(fmt,200,L"-f \"bv[height<=%d][vcodec^=avc1],ba[ext=m4a]\" -o tmp\\dash.%%(ext)s",q==0?144:q==1?240:480);
   for(int t=fastOk?0:1;t<2;t++){
     SECURITY_ATTRIBUTES sa={sizeof sa,0,TRUE};
     HANDLE f=CreateFileW(L"tmp\\log.txt",GENERIC_WRITE,7,&sa,CREATE_ALWAYS,0,0);
     jobObj=CreateJobObjectW(0,0);
-    _snwprintf(c,2048,L"yt-dlp_x86.exe --encoding utf-8 --no-playlist --no-part --no-mtime --max-filesize %uM --match-filter !is_live %ls -f b[ext=mp4]/b -S res:360 -o " VID L" \"%ls\"",
-      (unsigned)(lim>>20), t?L"--js-runtimes quickjs:qjs_x86.exe":L"--extractor-args youtube:player_client=android_vr", vurl);
-    phase=t?L"Загрузка (способ с QuickJS)...":L"Загрузка начала ролика...";
+    _snwprintf(c,2048,L"yt-dlp_x86.exe --encoding utf-8 --no-playlist --no-part --no-mtime --max-filesize %uM --match-filter !is_live %ls %ls \"%ls\"",
+      (unsigned)(lim>>20), t?L"--js-runtimes quickjs:qjs_x86.exe":L"--extractor-args youtube:player_client=android_vr", fmt, vurl);
+    phase=grow?L"Загрузка начала ролика...":L"Загрузка целиком, потом откроется плеер...";
     dl=spawn(c,f,CREATE_NO_WINDOW|CREATE_BREAKAWAY_FROM_JOB); if(!dl) dl=spawn(c,f,CREATE_NO_WINDOW);
     CloseHandle(f);
     if(!dl){ wcscpy(res,L"Не найден yt-dlp_x86.exe рядом с программой"); return 0; }
-    while(WaitForSingleObject(dl,500)==WAIT_TIMEOUT && fsize()<(3<<20));
-    if(fsize()) break;
+    int ok;
+    if(grow){ while(WaitForSingleObject(dl,700)==WAIT_TIMEOUT && !ready()); ok=sizeOf(VID)>0; }
+    else { WaitForSingleObject(dl,INFINITE); DWORD ex=1; GetExitCodeProcess(dl,&ex); ok=!ex && sizeOf(DA) && (q==4||sizeOf(DV)); }
+    if(ok) break;
     CloseHandle(dl); CloseHandle(jobObj); dl=0; readLog(log,sizeof log);
-    if(strstr(log,"max-filesize")){ wcscpy(res,L"Ролик больше лимита (1 ГБ или свободное место)"); return 0; }
+    char *m=strstr(log,"larger than max-filesize");
+    if(m){ unsigned long long need=0; char *p=strchr(m,'('); if(p) need=strtoull(p+1,0,10);
+      _snwprintf(res,400,L"Не хватает места: ролику нужно %u МБ, доступно %u МБ (лимит 4 ГБ). Выберите качество ниже",(unsigned)(need>>20),(unsigned)(lim>>20)); return 0; }
     if(strstr(log,"does not pass filter")){ wcscpy(res,L"Прямые эфиры не поддерживаются"); return 0; }
     if(t==0) fastOk=0;
   }
   if(!dl){ char *e=strstr(log,"ERROR"); if(!MultiByteToWideChar(CP_UTF8,0,e?e:"Не удалось скачать видео",-1,res,400)) wcscpy(res,L"Не удалось скачать видео"); return 0; }
-  wchar_t full[MAX_PATH], pc[2*MAX_PATH+40]; GetFullPathNameW(VID,MAX_PATH,full,0);
-  _snwprintf(pc,2*MAX_PATH+40,L"\"%ls\" \"%ls\" /new /play",ppath,full);
-  pl=spawn(pc,0,0);
-  int ok=pl!=0;
+  wchar_t m1[MAX_PATH], m2[MAX_PATH], pc[4*MAX_PATH];
+  GetFullPathNameW(q==4?DA:grow?VID:DV,MAX_PATH,m1,0); GetFullPathNameW(DA,MAX_PATH,m2,0);
+  if(q<4&&!grow) _snwprintf(pc,4*MAX_PATH,L"\"%ls\" \"%ls\" /dub \"%ls\" /new /play",ppath,m1,m2);
+  else _snwprintf(pc,4*MAX_PATH,L"\"%ls\" \"%ls\" /new /play",ppath,m1);
+  HANDLE pl=spawn(pc,0,0); int ok=pl!=0;
   if(ok){ phase=L"Плеер открыт. Чтобы выбрать другое, закройте его."; WaitForSingleObject(pl,INFINITE); CloseHandle(pl); }
   TerminateJobObject(jobObj,0); WaitForSingleObject(dl,5000); CloseHandle(dl); CloseHandle(jobObj);
-  for(int k=0;k<10;k++){ clean(); if(!fsize()) break; Sleep(500); }
-  wcscpy(res,ok?L"Плеер закрыт, временный файл удалён":L"Плеер не запустился"); return ok;
+  for(int k=0;k<10;k++){ clean(); if(!sizeOf(VID)&&!sizeOf(DV)&&!sizeOf(DA)) break; Sleep(500); }
+  wcscpy(res,ok?L"Плеер закрыт, временные файлы удалены":L"Плеер не запустился"); return ok;
 }
 static DWORD WINAPI worker(void *x){
   if(job==1) PostMessageW(w,WM_DONE,0,(LPARAM)run(cmd));
@@ -100,6 +122,7 @@ static void load(const char *f,int subs){
     if(!parse(s,&it[n])) continue; if(subs){add(it[n].chan);n++;} else showItem(); }
   status(n?(subs?L"Подписки: двойной щелчок по каналу":L"История просмотра"):L"Пока пусто");
 }
+static int wantAudio;
 static int player(wchar_t *p){
   GetPrivateProfileStringW(L"p",L"player",L"",p,MAX_PATH,L".\\nectube.ini");
   if(*p && GetFileAttributesW(p)!=INVALID_FILE_ATTRIBUTES) return 1;
@@ -108,8 +131,8 @@ static int player(wchar_t *p){
   if(!GetOpenFileNameW(&o)) return 0;
   WritePrivateProfileStringW(L"p",L"player",p,L".\\nectube.ini"); return 1;
 }
-static void play(const Item *x,const wchar_t *link){
-  if(!player(ppath)) return;
+static void play(const Item *x,const wchar_t *link){ int au=wantAudio; wantAudio=0;
+  if(!player(ppath)) return; forceAudio=au;
   if(x){cur=*x; _snwprintf(vurl,512,L"https://www.youtube.com/watch?v=%ls",x->id);} else {cur.id[0]=0; field(vurl,512,link);}
   start(2);
 }
@@ -144,31 +167,49 @@ static HWND mk(const wchar_t *cls,const wchar_t *t,DWORD s,int id){
   HWND h=CreateWindowExW(0,cls,t,WS_CHILD|WS_VISIBLE|s,0,0,10,10,w,(HMENU)(INT_PTR)id,0,0);
   SendMessageW(h,WM_SETFONT,(WPARAM)GetStockObject(DEFAULT_GUI_FONT),0); return h;
 }
+static void openPls(const wchar_t *f){
+  wchar_t u[512]; GetPrivateProfileStringW(L"playlist",L"File1",L"",u,512,f);
+  if(!wcsstr(u,L"youtu")){ status(L"В плейлисте нет ссылки YouTube"); return; }
+  SetWindowTextW(ed,u); wantAudio=1; play(0,u);
+}
 static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM a,LPARAM b){
   if(m==WM_CREATE){ w=h; ed=mk(L"EDIT",L"",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,9);
     const wchar_t *t[5]={L"Найти / открыть",L"Смотреть",L"Подписаться",L"Подписки",L"История"};
     for(int i=0;i<5;i++) btn[i]=mk(L"BUTTON",t[i],WS_TABSTOP,i+1);
     lb=mk(L"LISTBOX",L"",WS_BORDER|WS_VSCROLL|WS_HSCROLL|LBS_NOTIFY|LBS_NOINTEGRALHEIGHT,10); SendMessageW(lb,LB_SETHORIZONTALEXTENT,1600,0);
-    st=mk(L"STATIC",L"Введите запрос или вставьте ссылку и нажмите Enter",SS_NOPREFIX,11); }
+    st=mk(L"STATIC",L"Введите запрос или вставьте ссылку и нажмите Enter",SS_NOPREFIX,11);
+    combo=mk(L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,12); const wchar_t *qn[5]={L"144p",L"240p",L"360p",L"480p",L"Только звук"};
+    for(int i=0;i<5;i++) SendMessageW(combo,CB_ADDSTRING,0,(LPARAM)qn[i]);
+    quality=GetPrivateProfileIntW(L"p",L"quality",2,L".\\nectube.ini"); SendMessageW(combo,CB_SETCURSEL,quality,0); }
   else if(m==WM_SIZE){ int x=LOWORD(b),y=HIWORD(b); MoveWindow(ed,8,9,x-146,22,1); MoveWindow(btn[0],x-130,8,122,24,1);
     for(int i=1;i<5;i++) MoveWindow(btn[i],8+(i-1)*108,38,102,24,1);
-    MoveWindow(lb,8,68,x-16,y-112,1); MoveWindow(st,8,y-38,x-16,32,1); }
+    MoveWindow(combo,548,38,110,200,1); MoveWindow(lb,8,68,x-16,y-112,1); MoveWindow(st,8,y-38,x-16,32,1); }
   else if(m==WM_COMMAND){ int id=LOWORD(a);
-    if(id==1||id==IDOK){ if(GetFocus()==lb) open_(); else go(); }
+    if(id==12){ if(HIWORD(a)==CBN_SELCHANGE){ quality=SendMessageW(combo,CB_GETCURSEL,0,0); wchar_t v[4]; _snwprintf(v,4,L"%d",quality); WritePrivateProfileStringW(L"p",L"quality",v,L".\\nectube.ini"); } }
+    else if(id==1||id==IDOK){ if(GetFocus()==lb) open_(); else go(); }
     else if(id==2||(id==10&&HIWORD(a)==LBN_DBLCLK)) open_();
     else if(id==3) subscribe();
     else if(id==4&&!busy) load("subs.txt",1);
     else if(id==5&&!busy) load("history.txt",0); }
-  else if(m==WM_TIMER){ wchar_t s[160]; _snwprintf(s,160,L"%ls %d с",phase,(int)(GetTickCount()-t0)/1000); status(s); }
+  else if(m==WM_TIMER){ wchar_t s[160]; _snwprintf(s,160,L"%ls %d с, %u МБ",phase,(int)(GetTickCount()-t0)/1000,(unsigned)((sizeOf(VID)+sizeOf(DV)+sizeOf(DA))>>20)); status(s); }
+  else if(m==WM_COPYDATA){ if(busy) status(L"Сначала закройте плеер, потом откройте плейлист"); else openPls((wchar_t*)((COPYDATASTRUCT*)b)->lpData); return 1; }
   else if(m==WM_DONE) done((wchar_t*)b,(int)a);
   else if(m==WM_DESTROY){ if(busy&&job==2) TerminateJobObject(jobObj,0); PostQuitMessage(0); }
   else return DefWindowProcW(h,m,a,b);
   return 0;
 }
 int WINAPI wWinMain(HINSTANCE hi,HINSTANCE p,PWSTR c,int show){
-  wchar_t d[MAX_PATH]; GetModuleFileNameW(0,d,MAX_PATH); *wcsrchr(d,L'\\')=0; SetCurrentDirectoryW(d); clean();
+  wchar_t d[MAX_PATH]; GetModuleFileNameW(0,d,MAX_PATH); *wcsrchr(d,L'\\')=0; SetCurrentDirectoryW(d);
+  int argc; wchar_t **argv=CommandLineToArgvW(GetCommandLineW(),&argc); const wchar_t *pls=argc>1?argv[1]:0;
+  if(pls){ wchar_t u[512]; GetPrivateProfileStringW(L"playlist",L"File1",L"",u,512,pls);
+    if(!wcsstr(u,L"youtu")){ wchar_t pp[MAX_PATH], line[2*MAX_PATH+10]; if(player(pp)){ _snwprintf(line,2*MAX_PATH+10,L"\"%ls\" \"%ls\"",pp,pls); STARTUPINFOW si={sizeof si}; PROCESS_INFORMATION pi; CreateProcessW(0,line,0,0,FALSE,0,0,0,&si,&pi); } return 0; } }
+  CreateMutexW(0,FALSE,L"NecTubeOne");
+  if(GetLastError()==ERROR_ALREADY_EXISTS){ HWND o=FindWindowW(L"nectube",0);
+    if(o){ if(pls){ COPYDATASTRUCT cd={0,(DWORD)(wcslen(pls)+1)*2,(void*)pls}; SendMessageW(o,WM_COPYDATA,0,(LPARAM)&cd); } ShowWindow(o,SW_RESTORE); SetForegroundWindow(o); } return 0; }
+  clean();
   WNDCLASSW k={0}; k.lpfnWndProc=proc; k.hInstance=hi; k.lpszClassName=L"nectube"; k.hCursor=LoadCursor(0,IDC_ARROW); k.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1); RegisterClassW(&k);
-  CreateWindowExW(0,L"nectube",L"NecTube 0.3",WS_OVERLAPPEDWINDOW|WS_VISIBLE,20,10,760,540,0,0,hi,0);
+  CreateWindowExW(0,L"nectube",L"NecTube 0.4",WS_OVERLAPPEDWINDOW|WS_VISIBLE,20,10,760,540,0,0,hi,0);
+  if(pls) openPls(pls);
   MSG m; while(GetMessageW(&m,0,0,0)>0) if(!IsDialogMessageW(w,&m)){TranslateMessage(&m);DispatchMessageW(&m);}
   return 0;
 }
