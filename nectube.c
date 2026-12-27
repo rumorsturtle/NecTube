@@ -5,7 +5,7 @@
 #include <time.h>
 #include <winhttp.h>
 #define INI L".\\nectube.ini"
-static wchar_t seen[200000]; static int flt; static char *feed; static HWND fcombo; static HFONT bold;
+static wchar_t seen[200000]; static int flt; static char *feed; static HFONT bold;
 #define WM_HOME (WM_APP+2)
 static int home, refreshing, sortCol=-1, sortDir;
 static COLORREF CC[11]={0,RGB(255,150,150),RGB(255,190,110),RGB(255,240,90),RGB(150,225,130),RGB(130,220,235),RGB(150,180,255),RGB(215,165,245),RGB(255,165,210),RGB(195,195,195),RGB(205,175,135)};
@@ -188,9 +188,11 @@ static int player(wchar_t *p){
   if(!GetOpenFileNameW(&o)) return 0;
   WritePrivateProfileStringW(L"p",L"player",p,L".\\nectube.ini"); return 1;
 }
-static void play(const Item *x,const wchar_t *link){ int au=wantAudio; wantAudio=0;
+static void play(const Item *x,const wchar_t *link){ int au=wantAudio; wantAudio=0; Item sel_={0}; wchar_t url[512]=L"";
+  if(x) sel_=*x; else field(url,512,link);
   if(!player(ppath)) return; forceAudio=au;
-  if(x){cur=*x; _snwprintf(vurl,512,L"https://www.youtube.com/watch?v=%ls",x->id);} else {cur.id[0]=0; field(vurl,512,link);}
+  if(x){cur=sel_; _snwprintf(vurl,511,L"https://www.youtube.com/watch?v=%ls",cur.id);} else {cur.id[0]=0; field(vurl,512,url);}
+  for(wchar_t *p=vurl;*p;p++) if(*p==L'"'||*p==L' ') { *p=0; break; }
   start(2);
 }
 static void open_(void){
@@ -215,7 +217,7 @@ static void drop(const char *file,const wchar_t *id);
 static void see(const wchar_t *id){ if(wcslen(seen)+70<200000){ wcscat(seen,id); wcscat(seen,L"|"); } }
 static void done(wchar_t *o,WPARAM w1){
   int ok=(int)w1; busy=0; KillTimer(w,1); wchar_t msg[300]; int sec=(GetTickCount()-t0)/1000;
-  if(job==1){ if(from==1) clear(); mode=0; int old=n, c=0; static Item tmp[40]; wchar_t *save_;
+  if(job==1){ if(from==1) clear(); mode=0; int old=n, c=0; static Item tmp[40];
     msg[0]=0;
     for(wchar_t *l=o;l&&*l;){ wchar_t *e=wcschr(l,L'\n'); if(e)*e++=0; l[wcscspn(l,L"\r")]=0;
       if(!wcsncmp(l,L"ERROR",5)) field(msg,300,l); else if(c<40&&parse(l,&tmp[c],1)){ c++; } l=e; }
@@ -237,6 +239,7 @@ static HBITMAP swatch(COLORREF c){ HDC d=GetDC(0), m=CreateCompatibleDC(d); HBIT
   RECT r={0,0,28,14}; HBRUSH h=CreateSolidBrush(c); FillRect(m,&r,h); FrameRect(m,&r,GetStockObject(BLACK_BRUSH)); DeleteObject(h); DeleteDC(m); ReleaseDC(0,d); return b; }
 static void pic(HMENU m,int pos,HBITMAP b){ MENUITEMINFOW i={sizeof i}; i.fMask=MIIM_BITMAP; i.hbmpItem=b; SetMenuItemInfoW(m,pos,TRUE,&i); }
 static int popup(HMENU m){ POINT p; GetCursorPos(&p); return TrackPopupMenu(m,TPM_RETURNCMD,p.x,p.y,0,w,0); }
+static void redraw(int reload);
 static void menu(void){
   int i=sel(); if(i<0) return; Item x=it[i]; HMENU m=CreatePopupMenu(); HBITMAP b[11]={0};
   if(!mode){ AppendMenuW(m,0,20,L"В избранное"); AppendMenuW(m,0,21,L"Убрать из избранного"); AppendMenuW(m,MF_SEPARATOR,0,0); }
@@ -247,7 +250,7 @@ static void menu(void){
   else if(c==21){ drop("fav.txt",x.id); status(L"Убрано из избранного"); }
   else if(c>=30){ if(wcsncmp(x.cid,L"UC",2)){ status(L"Канал этого ролика неизвестен"); return; }
     wchar_t v[4]; _snwprintf(v,4,L"%d",c-30); WritePrivateProfileStringW(L"colors",x.cid,v,INI);
-    for(int k=0;k<n;k++) if(!wcscmp(it[k].cid,x.cid)) it[k].color=c-30; refill(); }
+    for(int k=0;k<n;k++) if(!wcscmp(it[k].cid,x.cid)) it[k].color=c-30; redraw(0); }
 }
 static void colorMenu(void){
   HMENU m=CreatePopupMenu(); HBITMAP b[11];
@@ -290,8 +293,8 @@ static DWORD WINAPI homeThread(void *arg){ DWORD begin=GetTickCount(); char now[
       char id[20]={0}, key[20]={0}, title[500]={0}; strncpy(id,p,ie-p<19?ie-p:19); t+=7; size_t tl=strcspn(t,"<"); strncpy(title,t,tl<499?tl:499); unxml(title); strncpy(key,d+11,19); if(strcmp(key,mark)>0) nc++;
       int pos=cnt; while(pos>0&&strcmp(key,top[pos-1].key)>0) pos--; if(pos>=40) continue; if(cnt<40) cnt++;
       memmove(top+pos+1,top+pos,(cnt-1-pos)*sizeof(Top)); strcpy(top[pos].key,key);
-      snprintf(top[pos].line,800,"%s|%s|%s|%s|%.2s.%.2s.%.4s\n",id,cid,name,title,key+8,key+5,key); }
-    if(len){ char v[8]; snprintf(v,8,"%d",nc); WritePrivateProfileStringA("new",cid,v,".\\nectube.ini"); }
+      snprintf(top[pos].line,800,"%.19s|%.30s|%.150s|%.500s|%.2s.%.2s.%.4s\n",id,cid,name,title,key+8,key+5,key); }
+    if(strstr(xml,"<feed")){ char v[8]; snprintf(v,8,"%d",nc); WritePrivateProfileStringA("new",cid,v,".\\nectube.ini"); }
   }
   if(f)fclose(f);
   if(cnt){ FILE *o=fopen("home.tmp","wb"); if(o){ for(int i=0;i<cnt;i++) fputs(top[i].line,o); fclose(o); MoveFileExW(L"home.tmp",L"home.txt",MOVEFILE_REPLACE_EXISTING); } }
@@ -417,7 +420,7 @@ int WINAPI wWinMain(HINSTANCE hi,HINSTANCE p,PWSTR c,int show){
     if(o){ if(pls){ COPYDATASTRUCT cd={0,(DWORD)(wcslen(pls)+1)*2,(void*)pls}; SendMessageW(o,WM_COPYDATA,0,(LPARAM)&cd); } ShowWindow(o,SW_RESTORE); SetForegroundWindow(o); } return 0; }
   clean();
   InitializeCriticalSection(&cs); { FILE *f=fopen("dur.txt","rb"); if(f){ size_t z=fread(durs,1,sizeof durs-20000,f); durs[z]=0; fclose(f); } } InitCommonControls(); WNDCLASSW k={0}; k.lpfnWndProc=proc; k.hInstance=hi; k.lpszClassName=L"nectube"; k.hCursor=LoadCursor(0,IDC_ARROW); k.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1); RegisterClassW(&k);
-  CreateWindowExW(0,L"nectube",L"NecTube 0.10",WS_OVERLAPPEDWINDOW|WS_VISIBLE,20,10,760,540,0,0,hi,0);
+  CreateWindowExW(0,L"nectube",L"NecTube 0.11",WS_OVERLAPPEDWINDOW|WS_VISIBLE,20,10,760,540,0,0,hi,0);
   if(pls) openPls(pls); else { showHome(); refresh(); }
   MSG m; while(GetMessageW(&m,0,0,0)>0) if(m.message==WM_KEYDOWN&&m.wParam==VK_ESCAPE){ if(busy&&job==2&&!playing){ cancel=1; TerminateJobObject(jobObj,0); status(L"Отмена..."); } }
     else if(!IsDialogMessageW(w,&m)){TranslateMessage(&m);DispatchMessageW(&m);}
