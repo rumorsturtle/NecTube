@@ -355,6 +355,58 @@ static void openPls(const wchar_t *f){
   if(!wcsstr(u,L"youtu")){ status(L"В плейлисте нет ссылки YouTube"); return; }
   SetWindowTextW(ed,u); wantAudio=1; play(0,u);
 }
+#include <bcrypt.h>
+#define WM_UPD (WM_APP+3)
+static int mv(const char *a,const char *b){ return MoveFileExA(a,b,MOVEFILE_REPLACE_EXISTING)!=0; }
+#include "upd_core.h"
+static wchar_t updMsg[300];
+/* path на github.com; в файл dest или в буфер */
+static int http(const char *path,const char *dest,char *buf,int cap){
+  DWORD tls=0x800, code=0, cl=4, total=0, sz=4, g=0, len=0; int ok=0; wchar_t wp[220]; _snwprintf(wp,219,L"%hs",path); wp[219]=0;
+  HINTERNET a=WinHttpOpen(L"NecTube",0,0,0,0), c=0, r=0; FILE *f=0;
+  if(a){ WinHttpSetOption(a,WINHTTP_OPTION_SECURE_PROTOCOLS,&tls,4); WinHttpSetTimeouts(a,15000,15000,20000,30000); c=WinHttpConnect(a,L"github.com",443,0); }
+  if(c) r=WinHttpOpenRequest(c,L"GET",wp,0,0,0,WINHTTP_FLAG_SECURE);
+  if(r&&WinHttpSendRequest(r,0,0,0,0,0,0)&&WinHttpReceiveResponse(r,0)&&WinHttpQueryHeaders(r,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,0,&code,&cl,0)&&code==200){
+    WinHttpQueryHeaders(r,WINHTTP_QUERY_CONTENT_LENGTH|WINHTTP_QUERY_FLAG_NUMBER,0,&total,&sz,0);
+    static char chunk[32768]; if(dest) f=fopen(dest,"wb");
+    while(!cancel){ if(!WinHttpReadData(r,chunk,sizeof chunk,&g)) break; if(!g){ ok=!total||len==total; break; }
+      if(dest){ if(!f||fwrite(chunk,1,g,f)!=g) break; wchar_t t[120]; if((len>>20)!=((len+g)>>20)){ _snwprintf(t,120,L"Загрузка %hs: %u МБ (Esc отменяет)",dest,(unsigned)((len+g)>>20)); status(t); } }
+      else { if(len+g>=(DWORD)cap) break; memcpy(buf+len,chunk,g); } len+=g; } }
+  if(f&&fclose(f)) ok=0; if(buf) buf[len<(DWORD)cap?len:0]=0;
+  if(r)WinHttpCloseHandle(r); if(c)WinHttpCloseHandle(c); if(a)WinHttpCloseHandle(a); return ok&&!cancel; }
+static int getFile(const char *path,const char *dest){ return http(path,dest,0,0); }
+static int sha(const char *file,char *hex){
+  BCRYPT_ALG_HANDLE a=0; BCRYPT_HASH_HANDLE h=0; unsigned char obj[1024], d[32]; static char b[32768]; size_t g; int ok=0; FILE *f=fopen(file,"rb");
+  if(f&&!BCryptOpenAlgorithmProvider(&a,BCRYPT_SHA256_ALGORITHM,0,0)&&!BCryptCreateHash(a,&h,obj,sizeof obj,0,0,0)){
+    ok=1; while((g=fread(b,1,sizeof b,f))>0) if(BCryptHashData(h,(PUCHAR)b,g,0)) ok=0;
+    if(BCryptFinishHash(h,d,32,0)) ok=0; for(int i=0;i<32;i++) sprintf(hex+2*i,"%02x",d[i]); }
+  if(h)BCryptDestroyHash(h); if(a)BCryptCloseAlgorithmProvider(a,0); if(f)fclose(f); return ok; }
+static DWORD WINAPI updThread(void *x){
+  static char atom[200000], sums[8000]; char tag[48], cur_[48], path[200];
+  GetPrivateProfileStringA("upd","tag","",cur_,48,".\\nectube.ini");
+  status(L"Проверяю версию... (Esc отменяет)");
+  int got=http(UPD_DIR ".atom",0,atom,sizeof atom); atom[sizeof atom-1]=0;
+  if(cancel||(!got&&!strstr(atom,"releases/tag/"))||!tagFrom(atom,tag)) goto fail;
+  if(!strcmp(tag,cur_)&&has(UPD[0])&&has(UPD[1])){ _snwprintf(updMsg,300,L"Уже последняя версия: %hs",tag); goto end; }
+  wchar_t q[500]; _snwprintf(q,500,L"Найдена версия: %hs\nСейчас: %hs\n\nЭто неофициальная сборка стороннего автора (anefzaoui на GitHub).\nСкачать и установить?",tag,*cur_?cur_:"неизвестно (ставили вручную или файлов нет)"); q[499]=0;
+  if(MessageBoxW(w,q,L"NecTube",MB_YESNO|MB_ICONQUESTION)!=IDYES){ wcscpy(updMsg,L"Обновление отменено"); goto end; }
+  snprintf(path,200,UPD_DIR "/download/%s/SHA256SUMS.txt",tag);
+  if(!http(path,0,sums,sizeof sums)) goto fail;
+  int e=install(tag,sums,getFile,sha);
+  if(!e){ WritePrivateProfileStringA("upd","tag",tag,".\\nectube.ini"); fastOk=1; _snwprintf(updMsg,300,L"Установлено: %hs",tag); goto end; }
+  if(e==2){ wcscpy(updMsg,L"Файл не прошёл проверку, прежние файлы не тронуты"); goto end; }
+  if(e==3){ wcscpy(updMsg,L"Не удалось заменить файлы, возвращены прежние"); goto end; }
+fail:
+  if(cancel) wcscpy(updMsg,L"Обновление отменено, прежние файлы на месте");
+  else { wcscpy(updMsg,L"Не удалось скачать, прежние файлы на месте");
+    if(MessageBoxW(w,L"Не удалось скачать с GitHub.\nОткрыть страницу в браузере?",L"NecTube",MB_YESNO)==IDYES) ShellExecuteW(0,L"open",L"https://github.com/anefzaoui/mdm-win7-helpers/releases",0,0,SW_SHOW); }
+end:
+  PostMessageW(w,WM_UPD,0,0); return 0; }
+static void update(void){ if(busy){ status(L"Сначала закройте плеер или дождитесь окончания"); return; } busy=1; job=3; cancel=0; CloseHandle(CreateThread(0,0,updThread,0,0,0)); }
+static void updMenu(void){ HMENU m=CreatePopupMenu(); AppendMenuW(m,0,1,L"Проверить обновление yt-dlp"); AppendMenuW(m,0,2,L"Вернуть предыдущие файлы");
+  int c=popup(m); DestroyMenu(m); if(c==1) update();
+  else if(c==2){ if(busy){ status(L"Сначала дождитесь окончания"); return; }
+    if(rollback()){ WritePrivateProfileStringA("upd","tag",0,".\\nectube.ini"); status(L"Предыдущие файлы возвращены"); } else status(L"Предыдущих файлов нет или их не удалось вернуть"); } }
 static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM a,LPARAM b){
   if(m==WM_CREATE){ w=h; ed=mk(L"EDIT",L"",WS_BORDER|WS_TABSTOP|ES_AUTOHSCROLL,9);
     const wchar_t *t[5]={L"Найти / открыть",L"Главная",L"Подписаться",L"Подписки",L"История"};
@@ -364,7 +416,7 @@ static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM a,LPARAM b){
     for(int i=0;i<4;i++){ wchar_t key[4]; _snwprintf(key,4,L"c%d",i); LVCOLUMNW col={0}; col.mask=LVCF_TEXT|LVCF_WIDTH; col.pszText=(wchar_t*)hd[i];
       col.cx=GetPrivateProfileIntW(L"p",key,wd[i],L".\\nectube.ini"); SendMessageW(lb,LVM_INSERTCOLUMNW,i,(LPARAM)&col); }
     bTab=mk(L"BUTTON",L"Трансляции",WS_TABSTOP,13); bMore=mk(L"BUTTON",L"Ещё 40",WS_TABSTOP,14); mk(L"BUTTON",L"Избранное",WS_TABSTOP,15); mk(L"BUTTON",L"Импорт",WS_TABSTOP,16);
-    mk(L"BUTTON",L"Цвета ▼",WS_TABSTOP,17); SendMessageW(lb,LVM_SETIMAGELIST,LVSIL_SMALL,(LPARAM)ImageList_Create(1,42,ILC_COLOR,1,1));
+    mk(L"BUTTON",L"Цвета ▼",WS_TABSTOP,17); mk(L"BUTTON",L"yt-dlp ▼",WS_TABSTOP,18); SendMessageW(lb,LVM_SETIMAGELIST,LVSIL_SMALL,(LPARAM)ImageList_Create(1,42,ILC_COLOR,1,1));
     for(int i=1;i<11;i++){ wchar_t key[8]; _snwprintf(key,8,L"c%d",i); CC[i]=GetPrivateProfileIntW(L"pal",key,CC[i],INI); } SetTimer(w,2,30*60*1000,0);
     LOGFONTW lf; GetObjectW(GetStockObject(DEFAULT_GUI_FONT),sizeof lf,&lf); lf.lfWeight=FW_BOLD; bold=CreateFontIndirectW(&lf);
     FILE *h=fopen("history.txt","rb"); if(h){ char l[2000]; while(fgets(l,2000,h)){ l[strcspn(l,"|")]=0; wchar_t id[64]; if(MultiByteToWideChar(CP_UTF8,0,l,-1,id,64)) see(id); } fclose(h); }
@@ -374,7 +426,7 @@ static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM a,LPARAM b){
     quality=GetPrivateProfileIntW(L"p",L"quality",2,L".\\nectube.ini"); SendMessageW(combo,CB_SETCURSEL,quality,0); }
   else if(m==WM_SIZE){ int x=LOWORD(b),y=HIWORD(b); MoveWindow(ed,8,9,x-146,22,1); MoveWindow(btn[0],x-130,8,122,24,1);
     for(int i=1;i<5;i++) MoveWindow(btn[i],8+(i-1)*108,38,102,24,1);
-    MoveWindow(combo,548,38,110,200,1); MoveWindow(bTab,8,66,140,24,1); MoveWindow(GetDlgItem(h,15),264,66,102,24,1); MoveWindow(GetDlgItem(h,16),374,66,102,24,1); MoveWindow(GetDlgItem(h,17),548,66,110,24,1); MoveWindow(bMore,154,66,102,24,1); MoveWindow(lb,8,96,x-16,y-140,1); MoveWindow(st,8,y-38,x-16,32,1); }
+    MoveWindow(combo,548,38,110,200,1); MoveWindow(bTab,8,66,140,24,1); MoveWindow(GetDlgItem(h,15),264,66,102,24,1); MoveWindow(GetDlgItem(h,16),374,66,102,24,1); MoveWindow(GetDlgItem(h,17),548,66,110,24,1); MoveWindow(GetDlgItem(h,18),664,38,72,24,1); MoveWindow(bMore,154,66,102,24,1); MoveWindow(lb,8,96,x-16,y-140,1); MoveWindow(st,8,y-38,x-16,32,1); }
   else if(m==WM_COMMAND){ int id=LOWORD(a);
     if(id==12){ if(HIWORD(a)==CBN_SELCHANGE){ quality=SendMessageW(combo,CB_GETCURSEL,0,0); wchar_t v[4]; _snwprintf(v,4,L"%d",quality); WritePrivateProfileStringW(L"p",L"quality",v,L".\\nectube.ini"); } }
     else if(id==1||id==IDOK){ if(GetFocus()==lb) open_(); else go(); }
@@ -382,7 +434,7 @@ static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM a,LPARAM b){
     else if(id==3) subscribe();
     else if(id==15&&!busy){ load("fav.txt",0); status(n?L"Избранное":L"Пока пусто"); }
     else if(id==16&&!busy) import_();
-    else if(id==17) colorMenu();
+    else if(id==17) colorMenu(); else if(id==18) updMenu();
     else if((id==13||id==14)&&!busy){ if(id==14&&isSearch&&!mode){ if(n<MAXI) listCmd(srch,from+40); }
       else if(!*base||mode) status(L"Сначала откройте канал");
       else if(id==13){ tab=!tab; listChan(1); } else if(n<MAXI) listChan(from+40); else status(L"Список заполнен"); }
@@ -404,6 +456,7 @@ static LRESULT CALLBACK proc(HWND h,UINT m,WPARAM a,LPARAM b){
           r.left+=4; r.right-=4; r.top+=1; r.bottom-=1; DrawTextW(h,tx,-1,&r,(col==1?DT_WORDBREAK|DT_EDITCONTROL:DT_SINGLELINE)|DT_END_ELLIPSIS|DT_NOPREFIX); return CDRF_SKIPDEFAULT; }
         return CDRF_NEWFONT; } }
     else if(nh->code==(UINT)HDN_ITEMCHANGINGW){ NMHEADERW *q=(void*)b; if(q->iItem==1&&q->pitem&&(q->pitem->mask&HDI_WIDTH)&&q->pitem->cxy<160) return TRUE; } }
+  else if(m==WM_UPD){ busy=0; status(updMsg); }
   else if(m==WM_HOME){ int k=(int)a; wchar_t t[100];
     if(k==-1){ if(home&&!busy){ redraw(1); if(b) _snwprintf(t,100,L"Главная обновлена (за %d мин %d с)",(int)(b-1)/60,(int)(b-1)%60); else wcscpy(t,L"Не удалось обновить ленту"); status(t); } }
     else if(k==-2){ if(!busy) redraw(0); }
@@ -426,9 +479,10 @@ int WINAPI wWinMain(HINSTANCE hi,HINSTANCE p,PWSTR c,int show){
     if(o){ if(pls){ COPYDATASTRUCT cd={0,(DWORD)(wcslen(pls)+1)*2,(void*)pls}; SendMessageW(o,WM_COPYDATA,0,(LPARAM)&cd); } ShowWindow(o,SW_RESTORE); SetForegroundWindow(o); } return 0; }
   clean();
   InitializeCriticalSection(&cs); { FILE *f=fopen("dur.txt","rb"); if(f){ size_t z=fread(durs,1,sizeof durs-20000,f); durs[z]=0; fclose(f); } } InitCommonControls(); WNDCLASSW k={0}; k.lpfnWndProc=proc; k.hInstance=hi; k.lpszClassName=L"nectube"; k.hCursor=LoadCursor(0,IDC_ARROW); k.hbrBackground=(HBRUSH)(COLOR_BTNFACE+1); RegisterClassW(&k);
-  CreateWindowExW(0,L"nectube",L"NecTube 0.12",WS_OVERLAPPEDWINDOW|WS_VISIBLE,20,10,760,540,0,0,hi,0);
+  CreateWindowExW(0,L"nectube",L"NecTube 0.13",WS_OVERLAPPEDWINDOW|WS_VISIBLE,20,10,760,540,0,0,hi,0);
   if(pls) openPls(pls); else { showHome(); refresh(); }
-  MSG m; while(GetMessageW(&m,0,0,0)>0) if(m.message==WM_KEYDOWN&&m.wParam==VK_ESCAPE){ if(busy&&job==2&&!playing){ cancel=1; TerminateJobObject(jobObj,0); status(L"Отмена..."); } }
+  if(!pls&&(GetFileAttributesW(L"yt-dlp_x86.exe")==INVALID_FILE_ATTRIBUTES||GetFileAttributesW(L"qjs_x86.exe")==INVALID_FILE_ATTRIBUTES)) update();
+  MSG m; while(GetMessageW(&m,0,0,0)>0) if(m.message==WM_KEYDOWN&&m.wParam==VK_ESCAPE){ if(busy&&job==3) cancel=1; else if(busy&&job==2&&!playing){ cancel=1; TerminateJobObject(jobObj,0); status(L"Отмена..."); } }
     else if(!IsDialogMessageW(w,&m)){TranslateMessage(&m);DispatchMessageW(&m);}
   return 0;
 }
